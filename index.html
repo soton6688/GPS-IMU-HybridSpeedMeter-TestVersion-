@@ -1,0 +1,609 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>ハイブリッド加速度速度計</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    :root {
+      --bg-main: #050a0f;
+      --cyan-main: #06b6d4;
+      --cyan-dim: rgba(6, 182, 212, 0.25);
+      --cyan-glow: rgba(6, 182, 212, 0.55);
+    }
+
+    body {
+      background-color: var(--bg-main);
+      color: #e0f2fe;
+      font-family: 'Futura', 'Century Gothic', 'Inter', sans-serif;
+      margin: 0;
+      padding: 0;
+      overflow-x: hidden;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+
+    /* HUDミラー反転モード */
+    body.hud-mirror #appContainer {
+      transform: scaleX(-1);
+    }
+
+    .meter-card {
+      background: radial-gradient(circle at 50% 0%, rgba(8, 51, 68, 0.55) 0%, rgba(5, 10, 15, 0.96) 72%);
+      border: 1px solid rgba(6, 182, 212, 0.28);
+      box-shadow: 0 0 32px rgba(6, 182, 212, 0.1), inset 0 0 24px rgba(6, 182, 212, 0.06);
+    }
+
+    .speed-text {
+      text-shadow: 0 0 20px rgba(6, 182, 212, 0.65);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .mode-btn.active {
+      background: rgba(6, 182, 212, 0.25);
+      border-color: #22d3ee;
+      color: #cffafe;
+      box-shadow: 0 0 12px rgba(34, 211, 238, 0.35);
+    }
+
+    .gauge-arc {
+      transition: stroke-dashoffset 0.12s linear;
+    }
+
+    .delta-arc {
+      transition: stroke-dasharray 0.1s linear, stroke-dashoffset 0.1s linear, opacity 0.25s ease;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col items-center justify-center p-3 sm:p-5">
+
+  <div id="appContainer" class="w-full max-w-md transition-transform duration-300">
+    <!-- ヘッダー -->
+    <header class="flex items-center justify-between mb-3 px-1">
+      <div>
+        <h1 class="text-sm sm:text-base font-bold tracking-[0.2em] text-cyan-300">IMU SPEEDOMETER</h1>
+        <p class="text-[10px] tracking-[0.18em] text-cyan-500/70">HYBRID / TUNNEL READY</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <button id="hudToggleBtn" class="px-2.5 py-1.5 rounded-lg text-[10px] font-semibold tracking-wider border border-cyan-500/35 bg-cyan-950/40 text-cyan-200 hover:bg-cyan-900/50 transition">
+          HUD反転
+        </button>
+        <button id="deltaToggleBtn" class="px-2.5 py-1.5 rounded-lg text-[10px] font-semibold tracking-wider border border-cyan-400/60 bg-cyan-500/20 text-cyan-100 transition">
+          加減速バー: ON
+        </button>
+      </div>
+    </header>
+
+    <!-- メインメーターカード -->
+    <main class="meter-card rounded-3xl p-4 sm:p-5 flex flex-col items-center relative overflow-hidden">
+      <!-- ステータス・トンネル自動検知用の表示 -->
+      <div class="text-[11px] tracking-[0.25em] text-cyan-300/70 mb-1 transition-colors duration-300" id="activeSourceBadge">ACCEL ONLY</div>
+
+      <!-- 円弧ゲージ -->
+      <div class="relative w-64 h-64 sm:w-72 sm:h-72 flex items-center justify-center my-1">
+        <svg viewBox="0 0 260 260" class="w-full h-full">
+          <!-- 背景トラック -->
+          <circle cx="130" cy="130" r="106" fill="none" stroke="rgba(6,182,212,0.14)" stroke-width="14"
+            stroke-dasharray="499.5 666" stroke-linecap="round" transform="rotate(135 130 130)" />
+
+          <!-- メイン速度バー -->
+          <circle id="speedArc" class="gauge-arc" cx="130" cy="130" r="106" fill="none" stroke="#06b6d4" stroke-width="14"
+            stroke-dasharray="499.5 666" stroke-dashoffset="499.5" stroke-linecap="round" transform="rotate(135 130 130)" />
+
+          <!-- ダメージゲージ風 加減速デルタバー (加速: 青 / 減速: 赤) -->
+          <circle id="deltaArc" class="delta-arc" cx="130" cy="130" r="106" fill="none" stroke="#3b82f6" stroke-width="14"
+            stroke-dasharray="0 666" stroke-dashoffset="0" stroke-linecap="round" opacity="0" transform="rotate(135 130 130)" />
+        </svg>
+
+        <!-- 中央デジタル表示 -->
+        <div class="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+          <div id="speedValue" class="speed-text text-6xl sm:text-7xl font-bold tracking-tight text-cyan-100 leading-none">0.0</div>
+          <div class="text-xs tracking-[0.35em] text-cyan-400/80 mt-2">km/h</div>
+          <div id="zuptBadge" class="mt-3 px-3 py-0.5 rounded-full bg-cyan-950/70 border border-cyan-500/25 text-[11px] text-cyan-200/80">
+            ZUPT: STOPPED
+          </div>
+        </div>
+      </div>
+
+      <!-- サブ情報グリッド（加速度 / GPS / 方位 / 傾き） -->
+      <div class="w-full grid grid-cols-3 gap-2 mt-1 text-center">
+        <div class="rounded-xl bg-cyan-950/35 border border-cyan-500/20 py-2 px-1">
+          <div class="text-[9px] tracking-widest text-cyan-400/70">ACCEL (G)</div>
+          <div id="accelGVal" class="text-sm font-bold text-cyan-100 mt-0.5">0.00</div>
+        </div>
+        <div class="rounded-xl bg-cyan-950/35 border border-cyan-500/20 py-2 px-1">
+          <div class="text-[9px] tracking-widest text-cyan-400/70">GPS SPEED</div>
+          <div id="gpsSpeedVal" class="text-sm font-bold text-cyan-100 mt-0.5">--</div>
+          <div id="gpsAccVal" class="text-[9px] text-cyan-400/60">DISABLED</div>
+        </div>
+        <div class="rounded-xl bg-cyan-950/35 border border-cyan-500/20 py-2 px-1">
+          <div class="text-[9px] tracking-widest text-cyan-400/70">HEADING</div>
+          <div id="headingVal" class="text-sm font-bold text-cyan-100 mt-0.5">--°</div>
+          <div id="headingDir" class="text-[9px] text-cyan-400/60">--</div>
+        </div>
+      </div>
+
+      <div class="w-full grid grid-cols-2 gap-2 mt-2 text-center">
+        <div class="rounded-xl bg-cyan-950/35 border border-cyan-500/20 py-1.5 px-2 flex items-center justify-between">
+          <span class="text-[9px] tracking-widest text-cyan-400/70">PITCH</span>
+          <span id="pitchVal" class="text-xs font-bold text-cyan-100">0.0°</span>
+        </div>
+        <div class="rounded-xl bg-cyan-950/35 border border-cyan-500/20 py-1.5 px-2 flex items-center justify-between">
+          <span class="text-[9px] tracking-widest text-cyan-400/70">ROLL</span>
+          <span id="rollVal" class="text-xs font-bold text-cyan-100">0.0°</span>
+        </div>
+      </div>
+
+      <!-- モード切替（センサー方式） -->
+      <div class="w-full grid grid-cols-2 gap-2 mt-4">
+        <button id="modeAccelOnlyBtn" class="mode-btn active py-2 rounded-xl border border-cyan-500/30 bg-cyan-950/30 text-xs font-semibold tracking-wider text-cyan-300/80 transition">
+          加速度オンリー
+        </button>
+        <button id="modeHybridBtn" class="mode-btn py-2 rounded-xl border border-cyan-500/30 bg-cyan-950/30 text-xs font-semibold tracking-wider text-cyan-300/80 transition">
+          ハイブリッド (GPS)
+        </button>
+      </div>
+
+      <!-- 乗り物プロファイル切替 -->
+      <div class="w-full grid grid-cols-2 gap-2 mt-2">
+        <button id="profileBikeBtn" class="mode-btn active py-1.5 rounded-xl border border-cyan-500/25 bg-cyan-950/20 text-[11px] tracking-wider text-cyan-300/80 transition">
+          🚲 チャリ (振動カット強)
+        </button>
+        <button id="profileVehicleBtn" class="mode-btn py-1.5 rounded-xl border border-cyan-500/25 bg-cyan-950/20 text-[11px] tracking-wider text-cyan-300/80 transition">
+          🚃 電車・車 (高感度)
+        </button>
+      </div>
+
+      <!-- アクションボタン -->
+      <div class="w-full grid grid-cols-3 gap-2 mt-4">
+        <button id="startStopBtn" class="col-span-1 py-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs tracking-wider shadow-lg shadow-cyan-500/30 transition">
+          START
+        </button>
+        <button id="calibrateBtn" class="col-span-1 py-3 rounded-xl bg-cyan-950/60 hover:bg-cyan-900/60 border border-cyan-500/40 text-cyan-200 font-semibold text-xs tracking-wider transition">
+          0点補正
+        </button>
+        <button id="resetSpeedBtn" class="col-span-1 py-3 rounded-xl bg-rose-950/50 hover:bg-rose-900/50 border border-rose-500/40 text-rose-200 font-semibold text-xs tracking-wider transition">
+          0 km/h
+        </button>
+      </div>
+    </main>
+
+    <!-- フッター説明 -->
+    <p class="text-center text-[10px] text-cyan-500/60 mt-3 leading-relaxed">
+      ※「0点補正」はスマホを静止させてから押してください。<br />
+      ※ハイブリッドモードではGPSが5秒以上途絶えると自動でトンネル(IMU)モードになります。
+    </p>
+  </div>
+
+  <!-- トースト通知 -->
+  <div id="toast" class="fixed bottom-5 left-1/2 -translate-x-1/2 px-4 py-2 rounded-full bg-cyan-950/95 border border-cyan-400/50 text-cyan-100 text-xs shadow-xl opacity-0 pointer-events-none transition-opacity duration-300 z-50 whitespace-nowrap">
+  </div>
+
+  <script>
+    // DOM要素の取得
+    const speedValueEl = document.getElementById('speedValue');
+    const speedArcEl = document.getElementById('speedArc');
+    const deltaArcEl = document.getElementById('deltaArc');
+    const activeSourceBadgeEl = document.getElementById('activeSourceBadge');
+    const zuptBadgeEl = document.getElementById('zuptBadge');
+    const accelGValEl = document.getElementById('accelGVal');
+    const gpsSpeedValEl = document.getElementById('gpsSpeedVal');
+    const gpsAccValEl = document.getElementById('gpsAccVal');
+    const headingValEl = document.getElementById('headingVal');
+    const headingDirEl = document.getElementById('headingDir');
+    const pitchValEl = document.getElementById('pitchVal');
+    const rollValEl = document.getElementById('rollVal');
+
+    const startStopBtn = document.getElementById('startStopBtn');
+    const calibrateBtn = document.getElementById('calibrateBtn');
+    const resetSpeedBtn = document.getElementById('resetSpeedBtn');
+    const modeAccelOnlyBtn = document.getElementById('modeAccelOnlyBtn');
+    const modeHybridBtn = document.getElementById('modeHybridBtn');
+    const profileBikeBtn = document.getElementById('profileBikeBtn');
+    const profileVehicleBtn = document.getElementById('profileVehicleBtn');
+    const hudToggleBtn = document.getElementById('hudToggleBtn');
+    const deltaToggleBtn = document.getElementById('deltaToggleBtn');
+    const toastEl = document.getElementById('toast');
+
+    // 円弧ゲージ定数 (r=106, 270度分)
+    const ARC_LENGTH = 499.5;
+    const CIRCUMFERENCE = 666;
+    const MAX_SPEED_KMH = 120;
+
+    // 状態変数
+    let isRunning = false;
+    let sensorMode = 'accelOnly'; // 'accelOnly' | 'hybrid'
+    let profile = 'bike';         // 'bike' | 'vehicle'
+    let showDeltaBar = true;
+
+    let velocityMs = 0;           // 現在の推定速度 (m/s)
+    let lastTimestamp = null;
+    let filteredAccel = 0;        // ローパス後加速度 (m/s^2)
+    let accelOffset = 0;          // キャリブレーション用オフセット
+    let isCalibrating = false;
+    let calibSamples = [];
+    let stopTimer = 0;            // ZUPT用停止継続時間 (s)
+    let isStopped = true;
+
+    // ダメージゲージ風 加減速デルタバー用
+    let deltaStartKmh = null;
+    let deltaState = 'none';      // 'none' | 'accel' | 'decel'
+    let deltaFadeTimer = 0;
+
+    // GPS 状態
+    let gpsWatchId = null;
+    let lastGpsKmh = null;
+    let lastGpsAccuracy = null;
+    let lastGpsTimestamp = 0;
+    let isTunnelMode = false;
+
+    // プロファイル設定
+    const PROFILES = {
+      bike: {
+        lpfAlpha: 0.16,
+        deadZone: 0.32,
+        zuptThreshold: 0.25,
+        zuptDuration: 0.9,
+        maxSpeed: 60
+      },
+      vehicle: {
+        lpfAlpha: 0.22,
+        deadZone: 0.12,
+        zuptThreshold: 0.14,
+        zuptDuration: 1.2,
+        maxSpeed: 120
+      }
+    };
+
+    // トースト表示
+    let toastTimer = null;
+    function showToast(msg) {
+      toastEl.textContent = msg;
+      toastEl.classList.remove('opacity-0');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        toastEl.classList.add('opacity-0');
+      }, 2400);
+    }
+
+    // 方位角を16方位文字へ変換
+    function getDirectionLabel(deg) {
+      const dirs = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
+      return dirs[Math.round(deg / 22.5) % 16];
+    }
+
+    // モード切替
+    function setSensorMode(mode) {
+      sensorMode = mode;
+      modeAccelOnlyBtn.classList.toggle('active', mode === 'accelOnly');
+      modeHybridBtn.classList.toggle('active', mode === 'hybrid');
+      isTunnelMode = false;
+      activeSourceBadgeEl.textContent = mode === 'accelOnly' ? 'ACCEL ONLY' : 'HYBRID (IMU+GPS)';
+      activeSourceBadgeEl.className = 'text-[11px] tracking-[0.25em] text-cyan-300/70 mb-1 transition-colors duration-300';
+
+      if (isRunning) {
+        if (mode === 'hybrid') {
+          startGps();
+        } else {
+          stopGps();
+          gpsSpeedValEl.textContent = '--';
+          gpsAccValEl.textContent = 'DISABLED';
+        }
+      }
+      showToast(mode === 'accelOnly' ? '加速度オンリーモードにしました' : 'GPS+加速度ハイブリッドにしました');
+    }
+
+    // プロファイル切替
+    function setProfile(p) {
+      profile = p;
+      profileBikeBtn.classList.toggle('active', p === 'bike');
+      profileVehicleBtn.classList.toggle('active', p === 'vehicle');
+      showToast(p === 'bike' ? 'チャリモード（振動カット強）' : '電車・車モード（高感度）');
+    }
+
+    // GPS開始
+    function startGps() {
+      if (!('geolocation' in navigator)) {
+        gpsAccValEl.textContent = 'NO GPS';
+        return;
+      }
+      if (gpsWatchId !== null) return;
+      gpsAccValEl.textContent = 'SEARCHING...';
+      gpsWatchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          const speedMs = pos.coords.speed;
+          const acc = pos.coords.accuracy;
+          lastGpsAccuracy = acc;
+          lastGpsTimestamp = Date.now();
+          if (speedMs !== null && !Number.isNaN(speedMs)) {
+            lastGpsKmh = speedMs * 3.6;
+            gpsSpeedValEl.textContent = lastGpsKmh.toFixed(1);
+            gpsAccValEl.textContent = `±${Math.round(acc)}m`;
+
+            // ハイブリッド時: 精度が良ければ速度ドリフトをゆるく補正
+            if (sensorMode === 'hybrid' && acc < 35) {
+              velocityMs = velocityMs * 0.78 + speedMs * 0.22;
+            }
+          } else {
+            gpsSpeedValEl.textContent = '--';
+            gpsAccValEl.textContent = `±${Math.round(acc)}m`;
+          }
+        },
+        () => {
+          gpsAccValEl.textContent = 'GPS ERROR';
+        },
+        { enableHighAccuracy: true, maximumAge: 1000, timeout: 8000 }
+      );
+    }
+
+    // GPS停止
+    function stopGps() {
+      if (gpsWatchId !== null) {
+        navigator.geolocation.clearWatch(gpsWatchId);
+        gpsWatchId = null;
+      }
+    }
+
+    // 加速度センサー処理
+    function handleDeviceMotion(event) {
+      const now = performance.now();
+      if (lastTimestamp === null) {
+        lastTimestamp = now;
+        return;
+      }
+      const dt = Math.min((now - lastTimestamp) / 1000, 0.2);
+      lastTimestamp = now;
+
+      const acc = event.acceleration;
+      if (!acc || (acc.x === null && acc.y === null && acc.z === null)) return;
+
+      // 合成加速度（端末の向きに依存しにくい簡易ベクトル大きさ）
+      const ax = acc.x || 0;
+      const ay = acc.y || 0;
+      const az = acc.z || 0;
+      const mag = Math.sqrt(ax * ax + ay * ay + az * az);
+
+      // キャリブレーション中
+      if (isCalibrating) {
+        calibSamples.push(mag);
+        if (calibSamples.length >= 40) {
+          const sum = calibSamples.reduce((a, b) => a + b, 0);
+          accelOffset = sum / calibSamples.length;
+          isCalibrating = false;
+          calibSamples = [];
+          showToast(`0点補正完了 (offset: ${accelOffset.toFixed(2)})`);
+        }
+        return;
+      }
+
+      const cfg = PROFILES[profile];
+      const rawLin = Math.max(0, mag - accelOffset);
+
+      // ローパスフィルタ
+      filteredAccel = filteredAccel * (1 - cfg.lpfAlpha) + rawLin * cfg.lpfAlpha;
+      accelGValEl.textContent = (filteredAccel / 9.80665).toFixed(2);
+
+      // 停止判定（ZUPT）
+      if (filteredAccel < cfg.zuptThreshold) {
+        stopTimer += dt;
+        if (stopTimer >= cfg.zuptDuration) {
+          isStopped = true;
+          velocityMs = 0;
+        }
+      } else {
+        stopTimer = 0;
+        isStopped = false;
+      }
+
+      // デッドゾーン処理＆積分
+      const prevKmh = velocityMs * 3.6;
+      if (!isStopped && filteredAccel > cfg.deadZone) {
+        velocityMs += filteredAccel * dt;
+      } else if (!isStopped) {
+        // ゆるやかな減衰（摩擦・転がり抵抗イメージ）
+        velocityMs = Math.max(0, velocityMs - 0.18 * dt);
+      }
+
+      const currentKmh = Math.min(velocityMs * 3.6, cfg.maxSpeed * 1.5);
+
+      // ダメージゲージ風 加減速デルタバー更新
+      const diffKmh = currentKmh - prevKmh;
+      if (Math.abs(diffKmh) > 0.12) {
+        const nextState = diffKmh > 0 ? 'accel' : 'decel';
+        if (deltaState !== nextState || deltaStartKmh === null) {
+          deltaStartKmh = prevKmh;
+          deltaState = nextState;
+        }
+        deltaFadeTimer = 0.65;
+      } else if (deltaFadeTimer > 0) {
+        deltaFadeTimer -= dt;
+        if (deltaFadeTimer <= 0) {
+          deltaState = 'none';
+          deltaStartKmh = null;
+        }
+      }
+
+      updateUI(currentKmh);
+    }
+
+    // 方位・傾き処理
+    function handleDeviceOrientation(event) {
+      if (event.alpha !== null) {
+        const h = (360 - event.alpha) % 360;
+        headingValEl.textContent = `${Math.round(h)}°`;
+        headingDirEl.textContent = getDirectionLabel(h);
+      }
+      if (event.beta !== null) {
+        pitchValEl.textContent = `${event.beta.toFixed(1)}°`;
+      }
+      if (event.gamma !== null) {
+        rollValEl.textContent = `${event.gamma.toFixed(1)}°`;
+      }
+    }
+
+    // UI更新
+    function updateUI(kmh) {
+      const displayKmh = Math.max(0, kmh);
+      speedValueEl.textContent = displayKmh.toFixed(1);
+
+      const ratio = Math.min(displayKmh / MAX_SPEED_KMH, 1);
+      const offset = ARC_LENGTH * (1 - ratio);
+      speedArcEl.setAttribute('stroke-dashoffset', offset.toFixed(2));
+
+      // ダメージゲージ風バー描画
+      if (showDeltaBar && deltaState !== 'none' && deltaStartKmh !== null) {
+        const startRatio = Math.min(Math.max(deltaStartKmh / MAX_SPEED_KMH, 0), 1);
+        const curRatio = ratio;
+        const low = Math.min(startRatio, curRatio);
+        const high = Math.max(startRatio, curRatio);
+        const len = Math.max((high - low) * ARC_LENGTH, 4);
+        const dashOffset = -(low * ARC_LENGTH);
+
+        deltaArcEl.setAttribute('stroke', deltaState === 'accel' ? '#3b82f6' : '#ef4444');
+        deltaArcEl.setAttribute('stroke-dasharray', `${len.toFixed(2)} ${CIRCUMFERENCE}`);
+        deltaArcEl.setAttribute('stroke-dashoffset', dashOffset.toFixed(2));
+        deltaArcEl.setAttribute('opacity', '0.9');
+      } else {
+        deltaArcEl.setAttribute('opacity', '0');
+      }
+
+      // ZUPT バッジ
+      zuptBadgeEl.textContent = isStopped ? 'ZUPT: STOPPED' : 'ZUPT: MOVING';
+      zuptBadgeEl.className = isStopped
+        ? 'mt-3 px-3 py-0.5 rounded-full bg-cyan-950/70 border border-cyan-500/25 text-[11px] text-cyan-200/80'
+        : 'mt-3 px-3 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-400/60 text-[11px] text-cyan-100';
+
+      // ハイブリッドモード時: トンネル（GPS喪失）自動検知
+      if (sensorMode === 'hybrid' && isRunning) {
+        const gpsLost = lastGpsTimestamp === 0 || (Date.now() - lastGpsTimestamp > 5000);
+        if (gpsLost && !isTunnelMode) {
+          isTunnelMode = true;
+          activeSourceBadgeEl.textContent = 'TUNNEL / IMU ONLY';
+          activeSourceBadgeEl.className = 'text-[11px] tracking-[0.25em] text-amber-400 font-semibold animate-pulse mb-1 transition-colors duration-300';
+        } else if (!gpsLost && isTunnelMode) {
+          isTunnelMode = false;
+          activeSourceBadgeEl.textContent = 'HYBRID (IMU+GPS)';
+          activeSourceBadgeEl.className = 'text-[11px] tracking-[0.25em] text-cyan-300/70 mb-1 transition-colors duration-300';
+        }
+      }
+    }
+
+    // 計測開始
+    async function startAll() {
+      try {
+        await requestSensorPermissions();
+
+        lastTimestamp = null;
+        window.addEventListener('devicemotion', handleDeviceMotion);
+        window.addEventListener('deviceorientation', handleDeviceOrientation);
+        if (sensorMode === 'hybrid') startGps();
+
+        isRunning = true;
+        startStopBtn.textContent = 'STOP';
+        startStopBtn.className = 'col-span-1 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs tracking-wider shadow-lg shadow-amber-500/30 transition';
+        showToast('計測を開始しました');
+      } catch (err) {
+        showToast('センサー起動エラーが発生しました');
+      }
+    }
+
+    // 計測停止
+    function stopAll() {
+      window.removeEventListener('devicemotion', handleDeviceMotion);
+      window.removeEventListener('deviceorientation', handleDeviceOrientation);
+      stopGps();
+
+      isRunning = false;
+      startStopBtn.textContent = 'START';
+      startStopBtn.className = 'col-span-1 py-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs tracking-wider shadow-lg shadow-cyan-500/30 transition';
+      showToast('計測を停止しました');
+    }
+
+    // センサー許可をまとめて取得（開いた瞬間＆初回タップ用）
+    let sensorPermissionGranted = false;
+    async function requestSensorPermissions(silent = false) {
+      if (sensorPermissionGranted) return true;
+      try {
+        if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+          const res = await DeviceMotionEvent.requestPermission();
+          if (res !== 'granted') {
+            if (!silent) showToast('加速度センサーの許可が必要です');
+            return false;
+          }
+        }
+        if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+          try { await DeviceOrientationEvent.requestPermission(); } catch (_) {}
+        }
+        sensorPermissionGranted = true;
+        return true;
+      } catch (_) {
+        // iOSなどユーザー操作前の自動呼び出しで弾かれた場合は静かにスキップ
+        return false;
+      }
+    }
+
+    // ページを開いた瞬間に許可取得を試みる（＋ダメなら初回タップで自動取得）
+    window.addEventListener('load', () => {
+      requestSensorPermissions(true).then((ok) => {
+        if (ok) {
+          showToast('センサー準備OK');
+        }
+      });
+    });
+
+    document.addEventListener('pointerdown', () => {
+      if (!sensorPermissionGranted) {
+        requestSensorPermissions(true);
+      }
+    }, { once: true });
+
+    // START / STOP ボタン
+    startStopBtn.addEventListener('click', () => {
+      if (isRunning) {
+        stopAll();
+      } else {
+        startAll();
+      }
+    });
+
+    // 0点補正ボタン
+    calibrateBtn.addEventListener('click', () => {
+      if (!isRunning) {
+        showToast('先にSTARTを押してから0点補正してね');
+        return;
+      }
+      isCalibrating = true;
+      calibSamples = [];
+      showToast('静止させてください…0点補正中');
+    });
+
+    resetSpeedBtn.addEventListener('click', () => {
+      velocityMs = 0;
+      filteredAccel = 0;
+      deltaState = 'none';
+      deltaStartKmh = null;
+      isStopped = true;
+      updateUI(0);
+      showToast('速度を 0 km/h にリセットしました');
+    });
+
+    modeAccelOnlyBtn.addEventListener('click', () => setSensorMode('accelOnly'));
+    modeHybridBtn.addEventListener('click', () => setSensorMode('hybrid'));
+    profileBikeBtn.addEventListener('click', () => setProfile('bike'));
+    profileVehicleBtn.addEventListener('click', () => setProfile('vehicle'));
+
+    hudToggleBtn.addEventListener('click', () => {
+      document.body.classList.toggle('hud-mirror');
+      const on = document.body.classList.contains('hud-mirror');
+      hudToggleBtn.textContent = on ? 'HUD解除' : 'HUD反転';
+    });
+
+    deltaToggleBtn.addEventListener('click', () => {
+      showDeltaBar = !showDeltaBar;
+      deltaToggleBtn.textContent = showDeltaBar ? '加減速バー: ON' : '加減速バー: OFF';
+      if (!showDeltaBar) deltaArcEl.setAttribute('opacity', '0');
+    });
+  </script>
+</body>
+</html>
