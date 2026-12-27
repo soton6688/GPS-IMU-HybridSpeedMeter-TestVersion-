@@ -54,6 +54,23 @@
     .delta-arc {
       transition: stroke-dasharray 0.1s linear, stroke-dashoffset 0.1s linear, opacity 0.25s ease;
     }
+
+    /* 横スクロール コンパスバー（HUD風） */
+    .compass-tape-wrap {
+      position: relative;
+      overflow: hidden;
+      mask-image: linear-gradient(to right, transparent 0%, black 14%, black 86%, transparent 100%);
+      -webkit-mask-image: linear-gradient(to right, transparent 0%, black 14%, black 86%, transparent 100%);
+    }
+    .compass-tick {
+      position: absolute;
+      top: 0;
+      transform: translateX(-50%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      pointer-events: none;
+    }
   </style>
 </head>
 <body class="min-h-screen flex flex-col items-center justify-center p-3 sm:p-5">
@@ -79,6 +96,19 @@
     <main class="meter-card rounded-3xl p-4 sm:p-5 flex flex-col items-center relative overflow-hidden">
       <!-- ステータス・トンネル自動検知用の表示 -->
       <div class="text-[11px] tracking-[0.25em] text-cyan-300/70 mb-1 transition-colors duration-300" id="activeSourceBadge">ACCEL ONLY</div>
+
+      <!-- HUD風 横スクロール コンパスバー -->
+      <div class="w-full mb-2">
+        <div class="compass-tape-wrap w-full h-12 rounded-xl bg-gradient-to-b from-sky-900/40 to-cyan-950/30 border border-cyan-500/20">
+          <!-- 中央ダイヤポインタ -->
+          <div class="absolute top-0.5 left-1/2 -translate-x-1/2 z-10 text-[10px] leading-none text-white drop-shadow-[0_0_6px_rgba(255,255,255,0.95)]">◆</div>
+          <!-- 目盛りトラック -->
+          <div id="compassTape" class="relative w-full h-full pt-3"></div>
+        </div>
+        <div class="flex justify-center mt-1">
+          <span id="compassDegPrecise" class="text-sm font-mono tracking-wider text-amber-400">0.0000</span>
+        </div>
+      </div>
 
       <!-- 円弧ゲージ -->
       <div class="relative w-64 h-64 sm:w-72 sm:h-72 flex items-center justify-center my-1">
@@ -192,6 +222,8 @@
     const gpsAccValEl = document.getElementById('gpsAccVal');
     const headingValEl = document.getElementById('headingVal');
     const headingDirEl = document.getElementById('headingDir');
+    const compassTapeEl = document.getElementById('compassTape');
+    const compassDegPreciseEl = document.getElementById('compassDegPrecise');
     const pitchValEl = document.getElementById('pitchVal');
     const rollValEl = document.getElementById('rollVal');
 
@@ -272,6 +304,47 @@
       const dirs = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
       return dirs[Math.round(deg / 22.5) % 16];
     }
+
+    // HUD風コンパスバーの初期化（15度刻み・3周分並べてループさせる）
+    const COMPASS_PX_PER_DEG = 3.4;
+    const CARDINAL_LABELS = {
+      0: 'N', 45: 'NE', 90: 'E', 135: 'SE',
+      180: 'S', 225: 'SW', 270: 'W', 315: 'NW'
+    };
+    function buildCompassTape() {
+      if (!compassTapeEl) return;
+      const frag = document.createDocumentFragment();
+      for (let cycle = -1; cycle <= 1; cycle++) {
+        for (let deg = 0; deg < 360; deg += 15) {
+          const totalDeg = deg + cycle * 360;
+          const tick = document.createElement('div');
+          tick.className = 'compass-tick';
+          tick.style.left = `calc(50% + ${totalDeg * COMPASS_PX_PER_DEG}px)`;
+
+          const label = CARDINAL_LABELS[deg];
+          if (label) {
+            const isMain = (deg % 90 === 0);
+            tick.innerHTML = `<span class="${isMain ? 'text-xl font-bold text-white drop-shadow-[0_0_4px_rgba(255,255,255,0.5)]' : 'text-sm font-semibold text-cyan-100/75'} leading-tight">${label}</span>`;
+          } else {
+            tick.innerHTML = `<span class="w-[1.5px] h-1.5 bg-white/80 mb-0.5"></span><span class="text-[11px] font-mono text-white/90 leading-none">${deg}</span>`;
+          }
+          frag.appendChild(tick);
+        }
+      }
+      compassTapeEl.innerHTML = '';
+      compassTapeEl.appendChild(frag);
+    }
+
+    function updateCompassTape(heading) {
+      if (compassTapeEl) {
+        compassTapeEl.style.transform = `translateX(${-heading * COMPASS_PX_PER_DEG}px)`;
+      }
+      if (compassDegPreciseEl) {
+        compassDegPreciseEl.textContent = heading.toFixed(4);
+      }
+    }
+    buildCompassTape();
+    updateCompassTape(0);
 
     // モード切替
     function setSensorMode(mode) {
@@ -433,6 +506,7 @@
         const h = (360 - event.alpha) % 360;
         headingValEl.textContent = `${Math.round(h)}°`;
         headingDirEl.textContent = getDirectionLabel(h);
+        updateCompassTape(h);
       }
       if (event.beta !== null) {
         pitchValEl.textContent = `${event.beta.toFixed(1)}°`;
